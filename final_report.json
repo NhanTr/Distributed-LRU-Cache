@@ -29,37 +29,37 @@
       {
         "cache_size": 1000,
         "pct": 1.0,
-        "hit_ratio": 0.50102,
-        "hits": 25051,
-        "misses": 24949
+        "hit_ratio": 0.5046,
+        "hits": 25230,
+        "misses": 24770
       },
       {
         "cache_size": 5000,
         "pct": 5.0,
-        "hit_ratio": 0.64882,
-        "hits": 32441,
-        "misses": 17559
+        "hit_ratio": 0.64318,
+        "hits": 32159,
+        "misses": 17841
       },
       {
         "cache_size": 10000,
         "pct": 10.0,
-        "hit_ratio": 0.69024,
-        "hits": 34512,
-        "misses": 15488
+        "hit_ratio": 0.68604,
+        "hits": 34302,
+        "misses": 15698
       },
       {
         "cache_size": 20000,
         "pct": 20.0,
-        "hit_ratio": 0.69916,
-        "hits": 34958,
-        "misses": 15042
+        "hit_ratio": 0.7017,
+        "hits": 35085,
+        "misses": 14915
       },
       {
         "cache_size": 30000,
         "pct": 30.0,
-        "hit_ratio": 0.70202,
-        "hits": 35101,
-        "misses": 14899
+        "hit_ratio": 0.69864,
+        "hits": 34932,
+        "misses": 15068
       }
     ]
   },

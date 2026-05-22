@@ -14,6 +14,7 @@ Cách chạy:
 
 import time
 import json
+import os
 import requests
 import matplotlib
 matplotlib.use("Agg")   # Non-interactive backend
@@ -28,34 +29,60 @@ NODE_URLS = [
     "http://localhost:8002",
 ]
 NUM_REQUESTS = 100_000
+RUN_DISTRIBUTED_EXPERIMENTS = os.environ.get("RUN_DISTRIBUTED_EXPERIMENTS", "0") == "1"
+MIN_ACTIVE_NODES = int(os.environ.get("MIN_ACTIVE_NODES", "2"))
 
 
-def wait_for_nodes():
-    """Chờ cả 3 nodes sẵn sàng."""
-    print("Waiting for nodes to start...")
-    for url in NODE_URLS:
-        for attempt in range(30):
+def wait_for_nodes(node_urls, min_active=2, max_wait_seconds=30):
+    """Chờ nodes sẵn sàng, cho phép một phần node bị down.
+
+    Trả về (active_nodes, down_nodes). Nếu active < min_active thì raise lỗi.
+    """
+    print(f"Waiting for nodes to start (need at least {min_active}/{len(node_urls)})...")
+
+    active_nodes = set()
+    deadline = time.time() + max_wait_seconds
+
+    while time.time() < deadline and len(active_nodes) < min_active:
+        for url in node_urls:
+            if url in active_nodes:
+                continue
             try:
                 requests.get(f"{url}/stats", timeout=1)
+                active_nodes.add(url)
                 print(f"  ✓ {url} ready")
-                break
             except Exception:
-                time.sleep(1)
-                if attempt == 29:
-                    raise RuntimeError(f"Node {url} not responding!")
+                pass
+
+        if len(active_nodes) < min_active:
+            time.sleep(1)
+
+    active_list = [url for url in node_urls if url in active_nodes]
+    down_nodes = [url for url in node_urls if url not in active_nodes]
+
+    if len(active_list) < min_active:
+        raise RuntimeError(
+            f"Not enough nodes ready: {len(active_list)}/{len(node_urls)} "
+            f"(required >= {min_active})"
+        )
+
+    if down_nodes:
+        print(f"  Down nodes (continue in degraded mode): {down_nodes}")
+
+    return active_list, down_nodes
 
 
-def reset_all_nodes():
+def reset_all_nodes(node_urls):
     """Reset metrics trên tất cả nodes."""
-    for url in NODE_URLS:
+    for url in node_urls:
         requests.post(f"{url}/reset_stats", timeout=2)
     time.sleep(0.5)
 
 
-def get_all_stats():
+def get_all_stats(node_urls):
     """Lấy stats từ tất cả nodes."""
     stats = []
-    for url in NODE_URLS:
+    for url in node_urls:
         try:
             resp = requests.get(f"{url}/stats", timeout=2)
             stats.append(resp.json())
@@ -64,7 +91,7 @@ def get_all_stats():
     return stats
 
 
-def experiment_1_baseline(all_keys):
+def experiment_1_baseline(all_keys, node_urls):
     """
     Experiment 1: Hit ratio baseline với cache size = 10% dataset (10K)
     """
@@ -73,13 +100,13 @@ def experiment_1_baseline(all_keys):
     print("  Cache size = 10,000 (10% of 100K dataset)")
     print("="*60)
 
-    reset_all_nodes()
+    reset_all_nodes(node_urls)
 
     # Warm-up: 10K requests để làm "nóng" cache
     print("\n[Warm-up phase: 10,000 requests...]")
     gen_warmup = WorkloadGenerator(
         all_keys=all_keys,
-        node_urls=NODE_URLS,
+        node_urls=node_urls,
         zipf_skew=1.0,
         write_ratio=0.0,   # Chỉ read trong warm-up
         num_requests=10_000,
@@ -87,13 +114,13 @@ def experiment_1_baseline(all_keys):
     )
     gen_warmup.run()
 
-    reset_all_nodes()   # Reset counters sau warm-up
+    reset_all_nodes(node_urls)   # Reset counters sau warm-up
 
     # Test phase
     print("\n[Test phase: 100,000 requests...]")
     gen = WorkloadGenerator(
         all_keys=all_keys,
-        node_urls=NODE_URLS,
+        node_urls=node_urls,
         zipf_skew=1.0,
         write_ratio=0.05,
         num_requests=NUM_REQUESTS,
@@ -102,7 +129,7 @@ def experiment_1_baseline(all_keys):
     report = gen.run()
 
     # Lấy per-node stats
-    node_stats = get_all_stats()
+    node_stats = get_all_stats(node_urls)
     for ns in node_stats:
         c = ns["cache"]
         print(f"\n  Node {ns['node']}: "
@@ -166,7 +193,7 @@ def experiment_2_cache_size_impact(all_keys):
     return results
 
 
-def experiment_3_gossip_consistency(all_keys):
+def experiment_3_gossip_consistency(all_keys, node_urls):
     """
     Experiment 3: Đo inconsistency window của Gossip
     Kịch bản: Update URL tại Node A, đo thời gian đến khi Node C evict cache
@@ -175,24 +202,32 @@ def experiment_3_gossip_consistency(all_keys):
     print("EXPERIMENT 3: Gossip Consistency Delay")
     print("="*60)
 
+    if len(node_urls) < 2:
+        raise RuntimeError("Experiment 3 cần ít nhất 2 nodes active")
+
+    source_node = node_urls[0]
+    target_node = node_urls[-1]
+    helper_node = node_urls[1] if len(node_urls) > 2 else None
+
     # Chọn một key để test
     test_key = all_keys[0]   # s000000 (URL phổ biến nhất)
 
     # Bước 1: Đọc URL gốc từ Node A để đưa vào cache của A
-    resp_a = requests.get(f"{NODE_URLS[0]}/lookup/{test_key}")
+    resp_a = requests.get(f"{source_node}/lookup/{test_key}")
     original = resp_a.json()["long_url"]
     print(f"\n  Test key: {test_key}")
     print(f"  Original URL: {original}")
 
     # Đợi cache warm-up lan sang Node B, C (gửi request đến B và C)
-    requests.get(f"{NODE_URLS[1]}/lookup/{test_key}")
-    requests.get(f"{NODE_URLS[2]}/lookup/{test_key}")
+    if helper_node:
+        requests.get(f"{helper_node}/lookup/{test_key}")
+    requests.get(f"{target_node}/lookup/{test_key}")
     time.sleep(0.2)
 
     # Bước 2: Update tại Node A → Gossip được publish
     update_time = time.time()
     new_url = "https://NEW-URL-UPDATED.example.com/new-target"
-    requests.post(f"{NODE_URLS[0]}/update", json={
+    requests.post(f"{source_node}/update", json={
         "short_url": test_key,
         "new_long_url": new_url,
         "version": int(update_time * 1000),
@@ -205,7 +240,7 @@ def experiment_3_gossip_consistency(all_keys):
     consistent = False
     for attempt in range(50):   # max 5 giây
         time.sleep(0.1)
-        resp_c = requests.get(f"{NODE_URLS[2]}/lookup/{test_key}")
+        resp_c = requests.get(f"{target_node}/lookup/{test_key}")
         data_c = resp_c.json()
         if data_c["long_url"] == new_url:
             delay_ms = (time.time() - update_time) * 1000
@@ -295,27 +330,33 @@ if __name__ == "__main__":
     db = FakeDatabase()
     all_keys = db.all_keys()
 
-    # Chờ nodes sẵn sàng
-    # wait_for_nodes()   # Uncomment khi chạy với real nodes
-
-    # Chạy thực nghiệm
+    # Chạy thực nghiệm offline (exp2 luôn chạy được)
     exp2_results = experiment_2_cache_size_impact(all_keys)
 
     # Vẽ biểu đồ
     plot_cache_size_impact(exp2_results, "cache_size_impact.png")
 
-    # Simulate exp1 và exp3 offline (không cần Flask nodes)
-    exp1_mock = (
-        {"hit_ratio": 0.82, "cache_hits": 82000, "cache_misses": 18000},
-        [
-            {"node": "node_a", "cache": {"hits": 28000, "misses": 6000, "hit_ratio": 0.82}},
-            {"node": "node_b", "cache": {"hits": 27000, "misses": 6200, "hit_ratio": 0.81}},
-            {"node": "node_c", "cache": {"hits": 27000, "misses": 5800, "hit_ratio": 0.82}},
-        ]
-    )
-    exp3_mock = {"delay_ms": 520, "stale_reads": 3}
-
-    generate_final_report(exp1_mock, exp2_results, exp3_mock, "final_report.json")
+    if RUN_DISTRIBUTED_EXPERIMENTS:
+        active_nodes, _ = wait_for_nodes(
+            NODE_URLS,
+            min_active=MIN_ACTIVE_NODES,
+            max_wait_seconds=30,
+        )
+        exp1_real = experiment_1_baseline(all_keys, active_nodes)
+        exp3_real = experiment_3_gossip_consistency(all_keys, active_nodes)
+        generate_final_report(exp1_real, exp2_results, exp3_real, "final_report.json")
+    else:
+        print("\n[Info] RUN_DISTRIBUTED_EXPERIMENTS=0 -> dùng mock cho exp1/exp3")
+        exp1_mock = (
+            {"hit_ratio": 0.82, "cache_hits": 82000, "cache_misses": 18000},
+            [
+                {"node": "node_a", "cache": {"hits": 28000, "misses": 6000, "hit_ratio": 0.82}},
+                {"node": "node_b", "cache": {"hits": 27000, "misses": 6200, "hit_ratio": 0.81}},
+                {"node": "node_c", "cache": {"hits": 27000, "misses": 5800, "hit_ratio": 0.82}},
+            ]
+        )
+        exp3_mock = {"delay_ms": 520, "stale_reads": 3}
+        generate_final_report(exp1_mock, exp2_results, exp3_mock, "final_report.json")
 
     print("\n✅ Simulation complete!")
     print("   Xem: cache_size_impact.png và final_report.json")
