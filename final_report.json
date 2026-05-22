@@ -1,0 +1,71 @@
+{
+  "experiment_1_baseline": {
+    "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset)",
+    "overall_hit_ratio": 0.82,
+    "per_node": [
+      {
+        "node": "node_a",
+        "hits": 28000,
+        "misses": 6000,
+        "hit_ratio": 0.82
+      },
+      {
+        "node": "node_b",
+        "hits": 27000,
+        "misses": 6200,
+        "hit_ratio": 0.81
+      },
+      {
+        "node": "node_c",
+        "hits": 27000,
+        "misses": 5800,
+        "hit_ratio": 0.82
+      }
+    ]
+  },
+  "experiment_2_cache_size": {
+    "description": "Tác động của cache size lên hit ratio",
+    "results": [
+      {
+        "cache_size": 1000,
+        "pct": 1.0,
+        "hit_ratio": 0.50102,
+        "hits": 25051,
+        "misses": 24949
+      },
+      {
+        "cache_size": 5000,
+        "pct": 5.0,
+        "hit_ratio": 0.64882,
+        "hits": 32441,
+        "misses": 17559
+      },
+      {
+        "cache_size": 10000,
+        "pct": 10.0,
+        "hit_ratio": 0.69024,
+        "hits": 34512,
+        "misses": 15488
+      },
+      {
+        "cache_size": 20000,
+        "pct": 20.0,
+        "hit_ratio": 0.69916,
+        "hits": 34958,
+        "misses": 15042
+      },
+      {
+        "cache_size": 30000,
+        "pct": 30.0,
+        "hit_ratio": 0.70202,
+        "hits": 35101,
+        "misses": 14899
+      }
+    ]
+  },
+  "experiment_3_gossip": {
+    "description": "Gossip propagation delay và inconsistency window",
+    "consistency_delay_ms": 520,
+    "stale_reads_before_consistent": 3
+  }
+}
