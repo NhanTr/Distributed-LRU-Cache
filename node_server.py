@@ -130,9 +130,11 @@ def stats():
 
 @app.route("/reset_stats", methods=["POST"])
 def reset_stats():
-    """Reset metrics (dùng trước mỗi experiment)."""
-    cache.hits = 0
-    cache.misses = 0
+    """Reset metrics và xóa toàn bộ cache data (cold-start)."""
+    with cache.lock:
+        cache.cache.clear()
+        cache.hits = 0
+        cache.misses = 0
     gossip.events_sent = 0
     gossip.events_received = 0
     gossip.propagation_delays.clear()

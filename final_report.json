@@ -1,25 +1,19 @@
 {
   "experiment_1_baseline": {
     "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset)",
-    "overall_hit_ratio": 0.82,
+    "overall_hit_ratio": 0.6272,
     "per_node": [
       {
         "node": "node_a",
-        "hits": 28000,
-        "misses": 6000,
-        "hit_ratio": 0.82
+        "hits": 23405,
+        "misses": 13747,
+        "hit_ratio": 0.63
       },
       {
         "node": "node_b",
-        "hits": 27000,
-        "misses": 6200,
-        "hit_ratio": 0.81
-      },
-      {
-        "node": "node_c",
-        "hits": 27000,
-        "misses": 5800,
-        "hit_ratio": 0.82
+        "hits": 23259,
+        "misses": 13993,
+        "hit_ratio": 0.6244
       }
     ]
   },
@@ -29,43 +23,44 @@
       {
         "cache_size": 1000,
         "pct": 1.0,
-        "hit_ratio": 0.5046,
-        "hits": 25230,
-        "misses": 24770
+        "hit_ratio": 0.50018,
+        "hits": 25009,
+        "misses": 24991
       },
       {
         "cache_size": 5000,
         "pct": 5.0,
-        "hit_ratio": 0.64318,
-        "hits": 32159,
-        "misses": 17841
+        "hit_ratio": 0.64484,
+        "hits": 32242,
+        "misses": 17758
       },
       {
         "cache_size": 10000,
         "pct": 10.0,
-        "hit_ratio": 0.68604,
-        "hits": 34302,
-        "misses": 15698
+        "hit_ratio": 0.6925,
+        "hits": 34625,
+        "misses": 15375
       },
       {
         "cache_size": 20000,
         "pct": 20.0,
-        "hit_ratio": 0.7017,
-        "hits": 35085,
-        "misses": 14915
+        "hit_ratio": 0.69918,
+        "hits": 34959,
+        "misses": 15041
       },
       {
         "cache_size": 30000,
         "pct": 30.0,
-        "hit_ratio": 0.69864,
-        "hits": 34932,
-        "misses": 15068
+        "hit_ratio": 0.6991,
+        "hits": 34955,
+        "misses": 15045
       }
     ]
   },
   "experiment_3_gossip": {
     "description": "Gossip propagation delay và inconsistency window",
-    "consistency_delay_ms": 520,
-    "stale_reads_before_consistent": 3
+    "consistency_delay_ms": 5000,
+    "stale_reads_before_consistent": 50,
+    "executed": true
   }
 }

@@ -14,7 +14,7 @@ Cách chạy:
 
 import time
 import json
-import os
+import argparse
 import requests
 import matplotlib
 matplotlib.use("Agg")   # Non-interactive backend
@@ -28,22 +28,19 @@ NODE_URLS = [
     "http://localhost:8001",
     "http://localhost:8002",
 ]
-NUM_REQUESTS = 100_000
-RUN_DISTRIBUTED_EXPERIMENTS = os.environ.get("RUN_DISTRIBUTED_EXPERIMENTS", "0") == "1"
-MIN_ACTIVE_NODES = int(os.environ.get("MIN_ACTIVE_NODES", "2"))
 
 
-def wait_for_nodes(node_urls, min_active=2, max_wait_seconds=30):
-    """Chờ nodes sẵn sàng, cho phép một phần node bị down.
+def wait_for_nodes(node_urls, max_wait_seconds=30):
+    """Chờ node sẵn sàng và chạy với những node đang online.
 
-    Trả về (active_nodes, down_nodes). Nếu active < min_active thì raise lỗi.
+    Trả về (active_nodes, down_nodes). Nếu không có node nào online thì raise lỗi.
     """
-    print(f"Waiting for nodes to start (need at least {min_active}/{len(node_urls)})...")
+    print(f"Waiting for nodes to start (discovering active nodes among {len(node_urls)})...")
 
     active_nodes = set()
     deadline = time.time() + max_wait_seconds
 
-    while time.time() < deadline and len(active_nodes) < min_active:
+    while time.time() < deadline:
         for url in node_urls:
             if url in active_nodes:
                 continue
@@ -54,17 +51,15 @@ def wait_for_nodes(node_urls, min_active=2, max_wait_seconds=30):
             except Exception:
                 pass
 
-        if len(active_nodes) < min_active:
-            time.sleep(1)
+        if len(active_nodes) == len(node_urls):
+            break
+        time.sleep(1)
 
     active_list = [url for url in node_urls if url in active_nodes]
     down_nodes = [url for url in node_urls if url not in active_nodes]
 
-    if len(active_list) < min_active:
-        raise RuntimeError(
-            f"Not enough nodes ready: {len(active_list)}/{len(node_urls)} "
-            f"(required >= {min_active})"
-        )
+    if len(active_list) == 0:
+        raise RuntimeError("No active nodes found. Please start at least one node server.")
 
     if down_nodes:
         print(f"  Down nodes (continue in degraded mode): {down_nodes}")
@@ -91,30 +86,20 @@ def get_all_stats(node_urls):
     return stats
 
 
-def experiment_1_baseline(all_keys, node_urls):
+def experiment_1_baseline(all_keys, node_urls, num_requests=100_000, write_ratio=0.05, concurrency=20):
     """
     Experiment 1: Hit ratio baseline với cache size = 10% dataset (10K)
     """
     print("\n" + "="*60)
     print("EXPERIMENT 1: Baseline Hit/Miss Ratio")
     print("  Cache size = 10,000 (10% of 100K dataset)")
+    print("  Cold-start run (no warm-up)")
+    print(f"  Requests   = {num_requests:,}")
+    print(f"  Write ratio= {write_ratio*100:.1f}%")
+    print(f"  Concurrency= {concurrency}")
     print("="*60)
 
     reset_all_nodes(node_urls)
-
-    # Warm-up: 10K requests để làm "nóng" cache
-    print("\n[Warm-up phase: 10,000 requests...]")
-    gen_warmup = WorkloadGenerator(
-        all_keys=all_keys,
-        node_urls=node_urls,
-        zipf_skew=1.0,
-        write_ratio=0.0,   # Chỉ read trong warm-up
-        num_requests=10_000,
-        concurrency=20,
-    )
-    gen_warmup.run()
-
-    reset_all_nodes(node_urls)   # Reset counters sau warm-up
 
     # Test phase
     print("\n[Test phase: 100,000 requests...]")
@@ -122,9 +107,9 @@ def experiment_1_baseline(all_keys, node_urls):
         all_keys=all_keys,
         node_urls=node_urls,
         zipf_skew=1.0,
-        write_ratio=0.05,
-        num_requests=NUM_REQUESTS,
-        concurrency=20,
+        write_ratio=write_ratio,
+        num_requests=num_requests,
+        concurrency=concurrency,
     )
     report = gen.run()
 
@@ -304,11 +289,20 @@ def generate_final_report(exp1, exp2, exp3, output_path):
             "description": "Tác động của cache size lên hit ratio",
             "results": exp2,
         },
-        "experiment_3_gossip": {
-            "description": "Gossip propagation delay và inconsistency window",
-            "consistency_delay_ms": exp3["delay_ms"],
-            "stale_reads_before_consistent": exp3["stale_reads"],
-        },
+        "experiment_3_gossip": (
+            {
+                "description": "Gossip propagation delay và inconsistency window",
+                "consistency_delay_ms": exp3["delay_ms"],
+                "stale_reads_before_consistent": exp3["stale_reads"],
+                "executed": True,
+            }
+            if exp3 is not None
+            else {
+                "description": "Gossip propagation delay và inconsistency window",
+                "executed": False,
+                "reason": "Need at least 2 active nodes",
+            }
+        ),
     }
 
     with open(output_path, "w", encoding="utf-8") as f:
@@ -317,46 +311,58 @@ def generate_final_report(exp1, exp2, exp3, output_path):
     return report
 
 
-# ------------------------------------------------------------------
-# Main
-# ------------------------------------------------------------------
-if __name__ == "__main__":
+def run_simulation(num_requests=100_000, write_ratio=0.05, concurrency=20, output_path="final_report.json"):
+    """Chạy toàn bộ pipeline simulation với tham số workload tùy chỉnh."""
     print("╔════════════════════════════════════════╗")
     print("║   Distributed LRU Cache Simulation     ║")
     print("║   URL Shortener — Gossip Protocol      ║")
     print("╚════════════════════════════════════════╝")
 
-    # Tạo DB để lấy danh sách keys
     db = FakeDatabase()
     all_keys = db.all_keys()
 
-    # Chạy thực nghiệm offline (exp2 luôn chạy được)
-    exp2_results = experiment_2_cache_size_impact(all_keys)
+    active_nodes, _ = wait_for_nodes(NODE_URLS, max_wait_seconds=30)
 
-    # Vẽ biểu đồ
+    print(f"\n[Info] Active nodes for this run: {active_nodes}")
+
+    exp2_results = experiment_2_cache_size_impact(all_keys)
     plot_cache_size_impact(exp2_results, "cache_size_impact.png")
 
-    if RUN_DISTRIBUTED_EXPERIMENTS:
-        active_nodes, _ = wait_for_nodes(
-            NODE_URLS,
-            min_active=MIN_ACTIVE_NODES,
-            max_wait_seconds=30,
-        )
-        exp1_real = experiment_1_baseline(all_keys, active_nodes)
+    exp1_real = experiment_1_baseline(
+        all_keys,
+        active_nodes,
+        num_requests=num_requests,
+        write_ratio=write_ratio,
+        concurrency=concurrency,
+    )
+
+    exp3_real = None
+    if len(active_nodes) >= 2:
         exp3_real = experiment_3_gossip_consistency(all_keys, active_nodes)
-        generate_final_report(exp1_real, exp2_results, exp3_real, "final_report.json")
     else:
-        print("\n[Info] RUN_DISTRIBUTED_EXPERIMENTS=0 -> dùng mock cho exp1/exp3")
-        exp1_mock = (
-            {"hit_ratio": 0.82, "cache_hits": 82000, "cache_misses": 18000},
-            [
-                {"node": "node_a", "cache": {"hits": 28000, "misses": 6000, "hit_ratio": 0.82}},
-                {"node": "node_b", "cache": {"hits": 27000, "misses": 6200, "hit_ratio": 0.81}},
-                {"node": "node_c", "cache": {"hits": 27000, "misses": 5800, "hit_ratio": 0.82}},
-            ]
-        )
-        exp3_mock = {"delay_ms": 520, "stale_reads": 3}
-        generate_final_report(exp1_mock, exp2_results, exp3_mock, "final_report.json")
+        print("\n[Info] Skip EXPERIMENT 3: need at least 2 active nodes")
+
+    report = generate_final_report(exp1_real, exp2_results, exp3_real, output_path)
 
     print("\n✅ Simulation complete!")
     print("   Xem: cache_size_impact.png và final_report.json")
+    return report
+
+
+# ------------------------------------------------------------------
+# Main
+# ------------------------------------------------------------------
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Distributed LRU Cache simulation runner")
+    parser.add_argument("--num-requests", type=int, default=100_000, help="Total requests for Experiment 1")
+    parser.add_argument("--write-ratio", type=float, default=0.05, help="Write ratio for Experiment 1, e.g. 0.05")
+    parser.add_argument("--concurrency", type=int, default=20, help="Concurrency for Experiment 1")
+    parser.add_argument("--output", type=str, default="final_report.json", help="Output report path")
+    args = parser.parse_args()
+
+    run_simulation(
+        num_requests=args.num_requests,
+        write_ratio=args.write_ratio,
+        concurrency=args.concurrency,
+        output_path=args.output,
+    )

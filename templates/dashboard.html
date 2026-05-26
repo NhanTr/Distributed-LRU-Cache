@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DLRU Cache Dashboard</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+</head>
+<body>
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <div class="badge">Distributed LRU Cache Dashboard</div>
+        <h1 class="title">Điều khiển workload bằng giao diện web</h1>
+        <p class="subtitle">
+          Dùng form này để chỉnh số lượng request, tỷ lệ write và mức concurrency trước khi chạy simulation.
+          Dashboard sẽ gọi trực tiếp pipeline simulation và ghi report ra <code>final_report.json</code>.
+        </p>
+      </div>
+      <div class="card">
+        <div class="hint">
+          Trạng thái:
+          {% if result %}
+            <span class="status-ok">đã chạy</span>
+          {% else %}
+            <span class="status-bad">chưa chạy</span>
+          {% endif %}
+        </div>
+        <div class="hint hint-space">
+          Lưu ý: cần bật DB và các node Flask trước khi bấm Run.
+        </div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <form method="post">
+          <div class="row">
+            <div>
+              <label for="num_requests">Số lượng request</label>
+              <input id="num_requests" name="num_requests" type="number" min="1" value="{{ num_requests }}">
+            </div>
+            <div>
+              <label for="write_ratio">Tỷ lệ write (0-1)</label>
+              <input id="write_ratio" name="write_ratio" type="number" min="0" max="1" step="0.01" value="{{ write_ratio }}">
+            </div>
+            <div>
+              <label for="concurrency">Concurrency</label>
+              <input id="concurrency" name="concurrency" type="number" min="1" value="{{ concurrency }}">
+            </div>
+          </div>
+          <div class="actions">
+            <button type="submit">Run simulation</button>
+          </div>
+          <p class="hint">
+            Gợi ý: tăng <b>num_requests</b> để tạo workload nặng hơn, tăng <b>write_ratio</b> để test gossip nhiều hơn.
+          </p>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="hint hint-title">Kết quả gần nhất</div>
+        {% if result %}
+          <pre>{{ result }}</pre>
+        {% else %}
+          <pre>Chưa có kết quả. Hãy nhập thông số và bấm Run simulation.</pre>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+</body>
+</html>
