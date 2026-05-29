@@ -91,7 +91,8 @@ source .venv/bin/activate
 python dashboard.py
 ```
 
-Then open `http://localhost:5000` in your browser. Use the form to control:
+Then open `http://localhost:5001` in your browser. If you want another port, set `DASHBOARD_PORT` before running.
+Use the form to control:
 - total number of requests
 - write ratio of the workload
 - concurrency level

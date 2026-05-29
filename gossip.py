@@ -54,6 +54,7 @@ class GossipManager:
 
         self.event_queue: queue.Queue = queue.Queue()
         self.seen_events = set()   # (key, version) đã xử lý
+        self.event_log: List[InvalidationEvent] = []
         self._lock = threading.Lock()
 
         # Metrics
@@ -93,6 +94,7 @@ class GossipManager:
             origin=self.node_id,
             version=version,
         )
+        self._record_event(event)
         self.event_queue.put(event)
         # Tự invalidate cache của mình ngay lập tức
         self.cache.invalidate(key)
@@ -115,6 +117,8 @@ class GossipManager:
                     continue
                 self.seen_events.add(event_id)
 
+            self._record_event(event)
+
             # Đo propagation delay
             delay_ms = (time.time() - event.timestamp) * 1000
             self.propagation_delays.append(delay_ms)
@@ -135,9 +139,30 @@ class GossipManager:
 
         return {"applied": applied, "skipped": skipped}
 
+    def get_events_since(self, since_timestamp: float, limit: int = 1000) -> List[dict]:
+        """Trả về các invalidation events gần đây để node mới/restart đồng bộ lại.
+
+        Mục tiêu: recovery sync sau downtime, tránh bỏ lỡ invalidation đã xảy ra.
+        """
+        with self._lock:
+            events = [asdict(e) for e in self.event_log if e.timestamp >= since_timestamp]
+        return events[:limit]
+
     # ------------------------------------------------------------------
     # Internal
     # ------------------------------------------------------------------
+
+    def _record_event(self, event: InvalidationEvent):
+        """Lưu event vào log cục bộ để phục vụ recovery sync."""
+        with self._lock:
+            event_id = (event.key, event.version)
+            if event_id in self.seen_events:
+                return
+            self.seen_events.add(event_id)
+            self.event_log.append(event)
+            # Giữ log gọn nhẹ để recovery không phình vô hạn
+            if len(self.event_log) > 5000:
+                self.event_log = self.event_log[-5000:]
 
     def _gossip_loop(self):
         """Background thread: định kỳ chọn peer và gửi batch events."""

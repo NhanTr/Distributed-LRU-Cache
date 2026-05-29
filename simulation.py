@@ -74,6 +74,13 @@ def reset_all_nodes(node_urls):
     time.sleep(0.5)
 
 
+def reset_node_metrics(node_urls):
+    """Reset metrics nhưng giữ cache data để phục vụ warm-up phase."""
+    for url in node_urls:
+        requests.post(f"{url}/reset_stats", json={"clear_cache": False}, timeout=2)
+    time.sleep(0.5)
+
+
 def get_all_stats(node_urls):
     """Lấy stats từ tất cả nodes."""
     stats = []
@@ -86,14 +93,21 @@ def get_all_stats(node_urls):
     return stats
 
 
-def experiment_1_baseline(all_keys, node_urls, num_requests=100_000, write_ratio=0.05, concurrency=20):
+def experiment_1_baseline(
+    all_keys,
+    node_urls,
+    num_requests=100_000,
+    write_ratio=0.05,
+    concurrency=20,
+    warmup_requests=5_000,
+):
     """
     Experiment 1: Hit ratio baseline với cache size = 10% dataset (10K)
     """
     print("\n" + "="*60)
     print("EXPERIMENT 1: Baseline Hit/Miss Ratio")
     print("  Cache size = 10,000 (10% of 100K dataset)")
-    print("  Cold-start run (no warm-up)")
+    print(f"  Warm-up    = {warmup_requests:,} requests (read-only)")
     print(f"  Requests   = {num_requests:,}")
     print(f"  Write ratio= {write_ratio*100:.1f}%")
     print(f"  Concurrency= {concurrency}")
@@ -101,8 +115,22 @@ def experiment_1_baseline(all_keys, node_urls, num_requests=100_000, write_ratio
 
     reset_all_nodes(node_urls)
 
+    # Warm-up phase: populate caches with hot keys, then reset metrics only.
+    if warmup_requests > 0:
+        print(f"\n[Warm-up phase: {warmup_requests:,} read-only requests...]")
+        warmup = WorkloadGenerator(
+            all_keys=all_keys,
+            node_urls=node_urls,
+            zipf_skew=1.0,
+            write_ratio=0.0,
+            num_requests=warmup_requests,
+            concurrency=max(1, min(concurrency, 10)),
+        )
+        warmup.run()
+        reset_node_metrics(node_urls)
+
     # Test phase
-    print("\n[Test phase: 100,000 requests...]")
+    print(f"\n[Test phase: {num_requests:,} requests...]")
     gen = WorkloadGenerator(
         all_keys=all_keys,
         node_urls=node_urls,
@@ -269,12 +297,23 @@ def plot_cache_size_impact(results, output_path):
     plt.close()
 
 
-def generate_final_report(exp1, exp2, exp3, output_path):
+def generate_final_report(exp1, exp2, exp3, output_path, warmup_requests=0):
     """Tạo báo cáo JSON tổng hợp."""
+    workload_summary = {
+        "warmup_requests": warmup_requests,
+        "total_requests": exp1[0]["total_requests"],
+        "reads": exp1[0]["reads"],
+        "writes": exp1[0]["writes"],
+        "hit_ratio": exp1[0]["hit_ratio"],
+        "throughput_rps": exp1[0]["throughput_rps"],
+        "elapsed_sec": exp1[0]["elapsed_sec"],
+    }
+
     report = {
         "experiment_1_baseline": {
-            "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset)",
+            "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset) + warm-up phase",
             "overall_hit_ratio": exp1[0]["hit_ratio"],
+            "workload": workload_summary,
             "per_node": [
                 {
                     "node": ns["node"],
@@ -311,7 +350,21 @@ def generate_final_report(exp1, exp2, exp3, output_path):
     return report
 
 
-def run_simulation(num_requests=100_000, write_ratio=0.05, concurrency=20, output_path="final_report.json"):
+def save_report(report, output_path):
+    """Ghi report ra file JSON."""
+    with open(output_path, "w", encoding="utf-8") as f:
+        json.dump(report, f, indent=2, ensure_ascii=False)
+    print(f"\n[Report] Saved to {output_path}")
+    return report
+
+
+def run_simulation(
+    num_requests=100_000,
+    write_ratio=0.05,
+    concurrency=20,
+    warmup_requests=5_000,
+    output_path="final_report.json",
+):
     """Chạy toàn bộ pipeline simulation với tham số workload tùy chỉnh."""
     print("╔════════════════════════════════════════╗")
     print("║   Distributed LRU Cache Simulation     ║")
@@ -334,6 +387,7 @@ def run_simulation(num_requests=100_000, write_ratio=0.05, concurrency=20, outpu
         num_requests=num_requests,
         write_ratio=write_ratio,
         concurrency=concurrency,
+        warmup_requests=warmup_requests,
     )
 
     exp3_real = None
@@ -342,11 +396,107 @@ def run_simulation(num_requests=100_000, write_ratio=0.05, concurrency=20, outpu
     else:
         print("\n[Info] Skip EXPERIMENT 3: need at least 2 active nodes")
 
-    report = generate_final_report(exp1_real, exp2_results, exp3_real, output_path)
+    report = generate_final_report(exp1_real, exp2_results, exp3_real, output_path, warmup_requests=warmup_requests)
 
     print("\n✅ Simulation complete!")
     print("   Xem: cache_size_impact.png và final_report.json")
     return report
+
+
+def run_selected_scenario(
+    scenario="baseline",
+    num_requests=100_000,
+    write_ratio=0.05,
+    concurrency=20,
+    warmup_requests=5_000,
+    output_path="final_report.json",
+):
+    """Chạy đúng một scenario thay vì toàn bộ pipeline."""
+    print("╔════════════════════════════════════════╗")
+    print("║   Distributed LRU Cache Simulation     ║")
+    print("║   Single Scenario Mode                 ║")
+    print("╚════════════════════════════════════════╝")
+
+    db = FakeDatabase()
+    all_keys = db.all_keys()
+    active_nodes, _ = wait_for_nodes(NODE_URLS, max_wait_seconds=30)
+    print(f"\n[Info] Active nodes for this run: {active_nodes}")
+
+    report = {"scenario": scenario}
+
+    if scenario == "baseline":
+        exp1_real = experiment_1_baseline(
+            all_keys,
+            active_nodes,
+            num_requests=num_requests,
+            write_ratio=write_ratio,
+            concurrency=concurrency,
+            warmup_requests=warmup_requests,
+        )
+        report.update({
+            "experiment_1_baseline": {
+                "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset) + warm-up phase",
+                "overall_hit_ratio": exp1_real[0]["hit_ratio"],
+                "workload": {
+                    "warmup_requests": warmup_requests,
+                    "total_requests": exp1_real[0]["total_requests"],
+                    "reads": exp1_real[0]["reads"],
+                    "writes": exp1_real[0]["writes"],
+                    "hit_ratio": exp1_real[0]["hit_ratio"],
+                    "throughput_rps": exp1_real[0]["throughput_rps"],
+                    "elapsed_sec": exp1_real[0]["elapsed_sec"],
+                },
+                "per_node": [
+                    {
+                        "node": ns["node"],
+                        "hits": ns["cache"]["hits"],
+                        "misses": ns["cache"]["misses"],
+                        "hit_ratio": ns["cache"]["hit_ratio"],
+                    }
+                    for ns in exp1_real[1]
+                ],
+            }
+        })
+        save_report(report, output_path)
+        return report
+
+    if scenario == "cache_size":
+        exp2_results = experiment_2_cache_size_impact(all_keys)
+        plot_cache_size_impact(exp2_results, "cache_size_impact.png")
+        report.update({
+            "experiment_2_cache_size": {
+                "description": "Tác động của cache size lên hit ratio",
+                "results": exp2_results,
+            }
+        })
+        save_report(report, output_path)
+        return report
+
+    if scenario == "gossip":
+        if len(active_nodes) < 2:
+            report.update({
+                "experiment_3_gossip": {
+                    "description": "Gossip propagation delay và inconsistency window",
+                    "executed": False,
+                    "reason": "Need at least 2 active nodes",
+                }
+            })
+            save_report(report, output_path)
+            return report
+
+        exp3_real = experiment_3_gossip_consistency(all_keys, active_nodes)
+        report.update({
+            "experiment_3_gossip": {
+                "description": "Gossip propagation delay và inconsistency window",
+                "consistency_delay_ms": exp3_real["delay_ms"],
+                "stale_reads_before_consistent": exp3_real["stale_reads"],
+                "executed": True,
+            }
+        })
+        save_report(report, output_path)
+        return report
+
+    raise ValueError(f"Unknown scenario: {scenario}")
 
 
 # ------------------------------------------------------------------
@@ -354,15 +504,28 @@ def run_simulation(num_requests=100_000, write_ratio=0.05, concurrency=20, outpu
 # ------------------------------------------------------------------
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Distributed LRU Cache simulation runner")
+    parser.add_argument("--scenario", type=str, default="all", choices=["all", "baseline", "cache_size", "gossip"], help="Which scenario to run")
     parser.add_argument("--num-requests", type=int, default=100_000, help="Total requests for Experiment 1")
     parser.add_argument("--write-ratio", type=float, default=0.05, help="Write ratio for Experiment 1, e.g. 0.05")
     parser.add_argument("--concurrency", type=int, default=20, help="Concurrency for Experiment 1")
+    parser.add_argument("--warmup-requests", type=int, default=5000, help="Warm-up requests before Experiment 1")
     parser.add_argument("--output", type=str, default="final_report.json", help="Output report path")
     args = parser.parse_args()
 
-    run_simulation(
-        num_requests=args.num_requests,
-        write_ratio=args.write_ratio,
-        concurrency=args.concurrency,
-        output_path=args.output,
-    )
+    if args.scenario == "all":
+        run_simulation(
+            num_requests=args.num_requests,
+            write_ratio=args.write_ratio,
+            concurrency=args.concurrency,
+            warmup_requests=args.warmup_requests,
+            output_path=args.output,
+        )
+    else:
+        run_selected_scenario(
+            scenario=args.scenario,
+            num_requests=args.num_requests,
+            write_ratio=args.write_ratio,
+            concurrency=args.concurrency,
+            warmup_requests=args.warmup_requests,
+            output_path=args.output,
+        )

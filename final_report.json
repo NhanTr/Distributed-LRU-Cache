@@ -1,19 +1,34 @@
 {
   "experiment_1_baseline": {
-    "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset)",
-    "overall_hit_ratio": 0.6272,
+    "description": "Hit/Miss ratio với cache_size=10K (10% of 100K dataset) + warm-up phase",
+    "overall_hit_ratio": 0.6264,
+    "workload": {
+      "warmup_requests": 5000,
+      "total_requests": 68399,
+      "reads": 65088,
+      "writes": 3311,
+      "hit_ratio": 0.6264,
+      "throughput_rps": 505.6,
+      "elapsed_sec": 135.28
+    },
     "per_node": [
       {
         "node": "node_a",
-        "hits": 23405,
-        "misses": 13747,
-        "hit_ratio": 0.63
+        "hits": 12559,
+        "misses": 9064,
+        "hit_ratio": 0.5808
       },
       {
         "node": "node_b",
-        "hits": 23259,
-        "misses": 13993,
-        "hit_ratio": 0.6244
+        "hits": 14224,
+        "misses": 7587,
+        "hit_ratio": 0.6521
+      },
+      {
+        "node": "node_c",
+        "hits": 13988,
+        "misses": 7666,
+        "hit_ratio": 0.646
       }
     ]
   },
@@ -23,44 +38,44 @@
       {
         "cache_size": 1000,
         "pct": 1.0,
-        "hit_ratio": 0.50018,
-        "hits": 25009,
-        "misses": 24991
+        "hit_ratio": 0.50514,
+        "hits": 25257,
+        "misses": 24743
       },
       {
         "cache_size": 5000,
         "pct": 5.0,
-        "hit_ratio": 0.64484,
-        "hits": 32242,
-        "misses": 17758
+        "hit_ratio": 0.64292,
+        "hits": 32146,
+        "misses": 17854
       },
       {
         "cache_size": 10000,
         "pct": 10.0,
-        "hit_ratio": 0.6925,
-        "hits": 34625,
-        "misses": 15375
+        "hit_ratio": 0.68966,
+        "hits": 34483,
+        "misses": 15517
       },
       {
         "cache_size": 20000,
         "pct": 20.0,
-        "hit_ratio": 0.69918,
-        "hits": 34959,
-        "misses": 15041
+        "hit_ratio": 0.69684,
+        "hits": 34842,
+        "misses": 15158
       },
       {
         "cache_size": 30000,
         "pct": 30.0,
-        "hit_ratio": 0.6991,
-        "hits": 34955,
-        "misses": 15045
+        "hit_ratio": 0.69892,
+        "hits": 34946,
+        "misses": 15054
       }
     ]
   },
   "experiment_3_gossip": {
     "description": "Gossip propagation delay và inconsistency window",
-    "consistency_delay_ms": 5000,
-    "stale_reads_before_consistent": 50,
+    "consistency_delay_ms": 444.70810890197754,
+    "stale_reads_before_consistent": 3,
     "executed": true
   }
 }

@@ -2,14 +2,14 @@
 Bước 4b: Workload Generator — Phân phối Zipfian (Long Tail)
 
 Phân phối Zipfian: P(rank k) ∝ 1/k^s
-  → URL hạng 1 được truy cập nhiều nhất
-  → URL hạng 100K hầu như không bao giờ được truy cập
-  → Mô phỏng chính xác traffic thực tế của URL shortener
+    → URL hạng 1 được truy cập nhiều nhất
+    → URL hạng 100K hầu như không bao giờ được truy cập
+    → Mô phỏng chính xác traffic thực tế của URL shortener
 
 Tham số s (skew):
-  s=1.0  → chuẩn Zipf — top 20% URL chiếm ~80% traffic
-  s=1.2  → heavy tail — top 10% chiếm >90%
-  s=0.8  → gentle — phân phối đều hơn
+    s=1.0  → chuẩn Zipf — top 20% URL chiếm ~80% traffic
+    s=1.2  → heavy tail — top 10% chiếm >90%
+    s=0.8  → gentle — phân phối đều hơn
 """
 
 import random
@@ -78,8 +78,8 @@ class FastZipfGenerator:
 class WorkloadGenerator:
     """
     Tạo workload hỗn hợp:
-      - 95% READ requests (lookup)
-      - 5%  WRITE requests (update) → kích hoạt Gossip
+            - 95% READ requests (lookup)
+            - 5%  WRITE requests (update) → kích hoạt Gossip
     """
 
     def __init__(
@@ -87,7 +87,7 @@ class WorkloadGenerator:
         all_keys: List[str],
         node_urls: List[str],
         zipf_skew: float = 1.0,
-        write_ratio: float = 0.05,   # 5% là update
+        write_ratio: float = 0.05,   # 5% là update URL
         num_requests: int = 500_000,
         concurrency: int = 10,       # Số concurrent threads
     ):

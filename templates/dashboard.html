@@ -11,10 +11,9 @@
     <div class="hero">
       <div>
         <div class="badge">Distributed LRU Cache Dashboard</div>
-        <h1 class="title">Điều khiển workload bằng giao diện web</h1>
+        <h1 class="title">Bảng điều khiển báo cáo trực quan</h1>
         <p class="subtitle">
-          Dùng form này để chỉnh số lượng request, tỷ lệ write và mức concurrency trước khi chạy simulation.
-          Dashboard sẽ gọi trực tiếp pipeline simulation và ghi report ra <code>final_report.json</code>.
+          Chạy simulation hoặc mở báo cáo có sẵn để xem KPI, hit ratio theo node, và tác động của cache size một cách trực quan.
         </p>
       </div>
       <div class="card">
@@ -27,10 +26,40 @@
           {% endif %}
         </div>
         <div class="hint hint-space">
-          Lưu ý: cần bật DB và các node Flask trước khi bấm Run.
+          Báo cáo sẽ tự nạp từ <code>final_report.json</code> nếu file đã tồn tại.
         </div>
       </div>
     </div>
+
+    {% if report_summary %}
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Overall hit ratio</div>
+        <div class="kpi-value">{{ (report_summary.overall_hit_ratio * 100) | round(1) }}%</div>
+        <div class="meter"><span class="meter-fill" data-width="{{ (report_summary.overall_hit_ratio * 100) | round(1) }}"></span></div>
+      </div>
+      <div class="kpi-card kpi-accent">
+        <div class="kpi-label">Update URL requests</div>
+        <div class="kpi-value">{{ report_summary.update_requests or 0 }}</div>
+        <div class="kpi-sub">Requests that change long URLs in DB</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Best cache size</div>
+        <div class="kpi-value">{{ report_summary.best_cache_size }} entries</div>
+        <div class="kpi-sub">Hit ratio: {{ (report_summary.best_cache_hit_ratio * 100) | round(1) }}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Consistency delay</div>
+        <div class="kpi-value">{{ report_summary.consistency_delay_ms | round(1) }} ms</div>
+        <div class="kpi-sub">Stale reads: {{ report_summary.stale_reads_before_consistent }}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Nodes observed</div>
+        <div class="kpi-value">{{ report_summary.total_nodes }}</div>
+        <div class="kpi-sub">Gossip executed: {{ 'yes' if report_summary.gossip_executed else 'no' }}</div>
+      </div>
+    </div>
+    {% endif %}
 
     <div class="grid">
       <div class="card">
@@ -67,6 +96,120 @@
         {% endif %}
       </div>
     </div>
+
+    {% if report_summary %}
+    <div class="grid grid-bottom">
+      <div class="card">
+        <div class="hint hint-title">Cache size impact</div>
+        <div class="bar-list">
+          {% for item in report_summary.exp2_results %}
+          <div class="bar-row">
+            <div class="bar-meta">
+              <span>{{ item.cache_size }}</span>
+              <span>{{ (item.hit_ratio * 100) | round(1) }}%</span>
+            </div>
+            <div class="meter meter-wide"><span class="meter-fill" data-width="{{ (item.hit_ratio * 100) | round(1) }}"></span></div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hint hint-title">Per-node hit ratio</div>
+        <div class="bar-list">
+          {% for node in report_summary.per_node %}
+          <div class="bar-row">
+            <div class="bar-meta">
+              <span>{{ node.node }}</span>
+              <span>{{ (node.hit_ratio * 100) | round(1) }}%</span>
+            </div>
+            <div class="meter meter-wide"><span class="meter-fill" data-width="{{ (node.hit_ratio * 100) | round(1) }}"></span></div>
+            <div class="node-stats">
+              Hits {{ node.hits }} · Misses {{ node.misses }}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-bottom">
+      <div class="card">
+        <div class="hint hint-title">Node cache previews</div>
+        {% for nid, info in node_previews.items() %}
+        <div class="node-panel">
+          <div class="report-label">{{ nid }} — {% if info.ok %}online{% else %}offline{% endif %}</div>
+          {% if info.ok %}
+            <div class="node-meta">Cache size: {{ info.data.cache_size }} · Entries: {{ info.data.cache_entries|length }}</div>
+            <div class="bar-list small">
+              {% for e in info.data.cache_entries %}
+              <div class="bar-row">
+                <div class="bar-meta">
+                  <span>{{ e.short_url }}</span>
+                </div>
+                <div class="node-entry">{{ e.long_url }}</div>
+              </div>
+              {% endfor %}
+            </div>
+          {% else %}
+            <div class="hint">Error: {{ info.error }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card update-card">
+      <div class="hint hint-title">Read vs Update URL requests</div>
+      <div class="split-meter-labels">
+        <span>Read: {{ report_summary.read_requests or 0 }}</span>
+        <span>Update URL: {{ report_summary.update_requests or 0 }}</span>
+      </div>
+      <div class="split-meter">
+        {% set total = (report_summary.total_requests or 0) | float %}
+        {% set read_percent = ((report_summary.read_requests or 0) / total * 100) if total > 0 else 0 %}
+        <span class="split-read" data-width="{{ read_percent | round(1) }}"></span>
+        <span class="split-write" data-width="{{ (100 - read_percent) | round(1) }}"></span>
+      </div>
+    </div>
+
+    <div class="card report-json-card">
+      <div class="hint hint-title">Experiment summary</div>
+      <div class="report-summary-grid">
+        <div>
+          <div class="report-label">Experiment 1</div>
+          <div class="report-value">Overall hit ratio {{ (report_summary.overall_hit_ratio * 100) | round(1) }}%</div>
+        </div>
+        <div>
+          <div class="report-label">Experiment 2 best</div>
+          <div class="report-value">{{ report_summary.best_cache_size }} entries</div>
+        </div>
+        <div>
+          <div class="report-label">Experiment 3</div>
+          <div class="report-value">{{ report_summary.consistency_delay_ms | round(1) }} ms delay</div>
+        </div>
+        <div>
+          <div class="report-label">Worst cache size</div>
+          <div class="report-value">{{ report_summary.worst_cache_size }} entries</div>
+        </div>
+      </div>
+    </div>
+    {% endif %}
   </div>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+  document.querySelectorAll('[data-width]').forEach(function(el) {
+    var v = el.getAttribute('data-width');
+    if (!v) return;
+    // v is expected as a number (percent without %), append % when setting width
+    if (String(v).trim().endsWith('%')) {
+      el.style.width = v;
+    } else {
+      el.style.width = v + '%';
+    }
+  });
+});
+</script>
 </body>
 </html>
