@@ -1,23 +1,10 @@
-"""
-Bước 4b: Workload Generator — Phân phối Zipfian (Long Tail)
-
-Phân phối Zipfian: P(rank k) ∝ 1/k^s
-    → URL hạng 1 được truy cập nhiều nhất
-    → URL hạng 100K hầu như không bao giờ được truy cập
-    → Mô phỏng chính xác traffic thực tế của URL shortener
-
-Tham số s (skew):
-    s=1.0  → chuẩn Zipf — top 20% URL chiếm ~80% traffic
-    s=1.2  → heavy tail — top 10% chiếm >90%
-    s=0.8  → gentle — phân phối đều hơn
-"""
+"""Zipfian workload generator for the distributed cache simulation."""
 
 import random
 import time
-import math
 import threading
 import requests
-from typing import List, Tuple
+from typing import List
 
 
 class ZipfGenerator:
@@ -87,9 +74,9 @@ class WorkloadGenerator:
         all_keys: List[str],
         node_urls: List[str],
         zipf_skew: float = 1.0,
-        write_ratio: float = 0.05,   # 5% là update URL
+        write_ratio: float = 0.05,
         num_requests: int = 500_000,
-        concurrency: int = 10,       # Số concurrent threads
+        concurrency: int = 10,
     ):
         self.keys = all_keys
         self.node_urls = node_urls
@@ -97,22 +84,20 @@ class WorkloadGenerator:
         self.num_requests = num_requests
         self.concurrency = concurrency
 
-        # Tạo Zipf generator
         self.zipf = FastZipfGenerator(len(all_keys), s=zipf_skew)
 
-        # Kết quả
         self.results = []
         self._lock = threading.Lock()
         self._version_counter = 0
 
     def _next_node_url(self) -> str:
-        """Round-robin load balancer đơn giản."""
+        """Return the next node in round-robin order."""
         with self._lock:
             idx = len(self.results) % len(self.node_urls)
         return self.node_urls[idx]
 
     def _do_request(self):
-        """Thực hiện một request (read hoặc write)."""
+        """Execute one read or write request against a node."""
         key_idx = self.zipf.sample()
         short_url = self.keys[min(key_idx, len(self.keys) - 1)]
         node_url = self._next_node_url()
@@ -120,7 +105,6 @@ class WorkloadGenerator:
         start = time.time()
 
         if random.random() < self.write_ratio:
-            # WRITE: update URL → trigger Gossip
             with self._lock:
                 self._version_counter += 1
                 version = self._version_counter
@@ -135,12 +119,11 @@ class WorkloadGenerator:
             except Exception:
                 return
         else:
-            # READ: lookup URL
             try:
                 resp = requests.get(f"{node_url}/lookup/{short_url}", timeout=2)
                 data = resp.json()
                 result_type = "read"
-                source = data.get("source", "unknown")   # "cache" hoặc "db"
+                source = data.get("source", "unknown")
             except Exception:
                 return
 
@@ -155,7 +138,7 @@ class WorkloadGenerator:
             })
 
     def run(self):
-        """Chạy workload với nhiều threads."""
+        """Run the workload concurrently and collect request stats."""
         print(f"\n[Workload] Bắt đầu {self.num_requests:,} requests...")
         print(f"  Write ratio : {self.write_ratio*100:.0f}%")
         print(f"  Concurrency : {self.concurrency} threads\n")
@@ -173,7 +156,6 @@ class WorkloadGenerator:
             threads.append(t)
             t.start()
 
-            # Progress report mỗi 10K requests
             if (i + 1) % 10_000 == 0:
                 elapsed = time.time() - start_time
                 done = len(self.results)
@@ -187,7 +169,7 @@ class WorkloadGenerator:
         return self._compute_report(elapsed)
 
     def _compute_report(self, elapsed: float) -> dict:
-        """Tổng hợp kết quả và in báo cáo."""
+        """Summarize request outcomes into a compact report."""
         reads = [r for r in self.results if r["type"] == "read"]
         writes = [r for r in self.results if r["type"] == "write"]
 
@@ -214,16 +196,16 @@ class WorkloadGenerator:
         }
 
         print("\n" + "="*50)
-        print("📊  KẾT QUẢ WORKLOAD")
+        print("WORKLOAD SUMMARY")
         print("="*50)
-        print(f"  Tổng requests     : {report['total_requests']:,}")
+        print(f"  Total requests    : {report['total_requests']:,}")
         print(f"  Reads             : {report['reads']:,}")
         print(f"  Writes            : {report['writes']:,}")
-        print(f"  Cache Hits        : {report['cache_hits']:,}")
-        print(f"  Cache Misses      : {report['cache_misses']:,}")
-        print(f"  Hit Ratio         : {hit_ratio*100:.2f}%")
-        print(f"  Avg Hit latency   : {avg_hit_latency:.1f} ms")
-        print(f"  Avg Miss latency  : {avg_miss_latency:.1f} ms")
+        print(f"  Cache hits        : {report['cache_hits']:,}")
+        print(f"  Cache misses      : {report['cache_misses']:,}")
+        print(f"  Hit ratio         : {hit_ratio*100:.2f}%")
+        print(f"  Avg hit latency   : {avg_hit_latency:.1f} ms")
+        print(f"  Avg miss latency  : {avg_miss_latency:.1f} ms")
         print(f"  Throughput        : {report['throughput_rps']:,} req/s")
         print("="*50)
 

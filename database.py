@@ -88,6 +88,12 @@ class PostgreSQLDatabase:
         with self._lock:
             self.cursor.execute(query, (key, value))
 
+    def delete(self, key: str):
+        """Xóa một mapping khỏi DB và trả về True nếu có bản ghi bị xóa."""
+        with self._lock:
+            self.cursor.execute('DELETE FROM urls WHERE short_url = %s;', (key,))
+            return self.cursor.rowcount > 0
+
     def all_keys(self):
         """Lấy danh sách các keys để bộ sinh tải (Load Generator) lấy mẫu ngẫu nhiên"""
         with self._lock:

@@ -1,34 +1,21 @@
-"""
-Bước 3: Node Server — Flask API
-Mỗi node chạy một Flask server với các endpoint:
-  GET  /lookup/<short_url>    — Tra cứu URL (dùng cache, fallback DB)
-  POST /update                — Cập nhật URL (trigger Gossip)
-  POST /gossip                — Nhận Gossip từ peer
-  GET  /stats                 — Xem metrics
-"""
+"""Flask node that serves lookups, updates, deletes, and gossip handlers."""
 
 import os
 import time
-import threading
-import random
 import requests
 from flask import Flask, request, jsonify
 
 from lru_cache import LRUCache
 from gossip import GossipManager
-from database import FakeDatabase   # Sẽ tạo ở Bước 4
+from database import FakeDatabase
 
 app = Flask(__name__)
 
-# ------------------------------------------------------------------
-# Cấu hình Node (đọc từ biến môi trường khi chạy)
-# ------------------------------------------------------------------
 NODE_ID   = os.environ.get("NODE_ID", "node_a")
 PORT      = int(os.environ.get("PORT", "8000"))
-CACHE_SIZE = int(os.environ.get("CACHE_SIZE", "10000"))  # 10% của 100K dataset
+CACHE_SIZE = int(os.environ.get("CACHE_SIZE", "10000"))
 RECOVERY_WINDOW_SECONDS = int(os.environ.get("RECOVERY_WINDOW_SECONDS", "120"))
 
-# Các peer node (URL của 2 node còn lại)
 ALL_NODES = {
     "node_a": "http://localhost:8000",
     "node_b": "http://localhost:8001",
@@ -36,28 +23,29 @@ ALL_NODES = {
 }
 PEERS = [url for nid, url in ALL_NODES.items() if nid != NODE_ID]
 
-# ------------------------------------------------------------------
-# Khởi tạo Cache, Gossip, DB
-# ------------------------------------------------------------------
 cache   = LRUCache(capacity=CACHE_SIZE)
 gossip  = GossipManager(NODE_ID, PEERS, cache, gossip_interval=0.5, fanout=1)
-db      = FakeDatabase()   # 100K mappings được load sẵn
+db      = FakeDatabase()
 
-# Metrics đo inconsistency
-stale_reads = 0   # Số lần đọc cache nhưng giá trị đã stale
 
-# ------------------------------------------------------------------
-# Endpoints
-# ------------------------------------------------------------------
+def _publish_change(short_url: str, version: int):
+    """Invalidate the local cache and broadcast the change to peers."""
+    gossip.publish_invalidation(short_url, version)
+
+
+def _upsert_short_url(short_url: str, long_url: str, version: int):
+    db.put(short_url, long_url)
+    _publish_change(short_url, version)
+
+
+def _delete_short_url(short_url: str, version: int):
+    deleted = db.delete(short_url)
+    _publish_change(short_url, version)
+    return deleted
 
 @app.route("/lookup/<short_url>", methods=["GET"])
 def lookup(short_url):
-    """
-    Flow:
-      1. Kiểm tra Local Cache → Cache HIT: trả về ngay
-      2. Cache MISS: query DB, lưu kết quả vào cache, trả về
-    """
-    global stale_reads
+    """Return long_url from cache first, then fall back to the database."""
 
     cached_value = cache.get(short_url)
     if cached_value is not None:
@@ -68,12 +56,10 @@ def lookup(short_url):
             "node": NODE_ID,
         })
 
-    # Cache miss — query DB
     db_value = db.get(short_url)
     if db_value is None:
         return jsonify({"error": "not found"}), 404
 
-    # Lưu vào cache để lần sau nhanh hơn
     cache.put(short_url, db_value)
 
     return jsonify({
@@ -84,26 +70,61 @@ def lookup(short_url):
     })
 
 
+@app.route("/url/<short_url>", methods=["GET"])
+def get_long_url(short_url):
+    """REST-friendly alias for lookup."""
+    return lookup(short_url)
+
+
 @app.route("/update", methods=["POST"])
 def update():
-    """
-    Cập nhật URL trong DB và kích hoạt Gossip Invalidation.
-    Body: {"short_url": "abc123", "new_long_url": "https://..."}
-    """
+    """Update a mapping and trigger gossip invalidation."""
     data = request.get_json()
     short_url   = data["short_url"]
     new_long_url = data["new_long_url"]
     version      = data.get("version", int(time.time() * 1000))
 
-    # 1. Cập nhật DB
-    db.put(short_url, new_long_url)
-
-    # 2. Publish invalidation → tự invalidate cache mình + gossip sang peer
-    gossip.publish_invalidation(short_url, version)
+    _upsert_short_url(short_url, new_long_url, version)
 
     return jsonify({
         "status": "updated",
         "short_url": short_url,
+        "node": NODE_ID,
+        "long_url": new_long_url,
+        "gossip_queued": True,
+    })
+
+
+@app.route("/url/<short_url>", methods=["PUT"])
+def put_long_url(short_url):
+    """Update a mapping using REST-style PUT semantics."""
+    data = request.get_json(silent=True) or {}
+    new_long_url = data.get("long_url") or data.get("new_long_url")
+    if not new_long_url:
+        return jsonify({"error": "long_url is required"}), 400
+
+    version = data.get("version", int(time.time() * 1000))
+    _upsert_short_url(short_url, new_long_url, version)
+
+    return jsonify({
+        "status": "updated",
+        "short_url": short_url,
+        "long_url": new_long_url,
+        "node": NODE_ID,
+        "gossip_queued": True,
+    })
+
+
+@app.route("/url/<short_url>", methods=["DELETE"])
+def delete_long_url(short_url):
+    """Delete a mapping and invalidate it across the cluster."""
+    version = int(time.time() * 1000)
+    deleted = _delete_short_url(short_url, version)
+
+    return jsonify({
+        "status": "deleted" if deleted else "not_found",
+        "short_url": short_url,
+        "deleted": deleted,
         "node": NODE_ID,
         "gossip_queued": True,
     })
@@ -111,10 +132,7 @@ def update():
 
 @app.route("/gossip", methods=["POST"])
 def receive_gossip():
-    """
-    Nhận batch InvalidationEvents từ peer.
-    Gọi gossip.receive_gossip() để xử lý.
-    """
+    """Receive a batch of invalidation events from another node."""
     events = request.get_json()
     result = gossip.receive_gossip(events)
     return jsonify(result)
@@ -140,7 +158,7 @@ def gossip_history():
 
 @app.route("/stats", methods=["GET"])
 def stats():
-    """Trả về toàn bộ metrics của node này."""
+    """Return cache and gossip metrics for the node."""
     return jsonify({
         "node": NODE_ID,
         "cache": cache.stats(),
@@ -150,12 +168,11 @@ def stats():
 
 @app.route("/reset_stats", methods=["POST"])
 def reset_stats():
-    """Chỉ reset bộ đếm hits/misses, GIỮ NGUYÊN data trong Cache."""
+    """Reset hit/miss counters while preserving cached entries."""
     with cache.lock:
         cache.hits = 0
         cache.misses = 0
-    
-    # Nếu có biến đếm của gossip thì reset luôn
+
     gossip.events_sent = 0
     gossip.events_received = 0
     gossip.propagation_delays.clear()
@@ -164,10 +181,7 @@ def reset_stats():
 
 
 def recover_missing_invalidations(recovery_window_seconds: int = RECOVERY_WINDOW_SECONDS):
-    """Best-effort sync invalidations that may have been missed while this node was down.
-
-    Uses peers' recent gossip history and reapplies invalidations locally.
-    """
+    """Replay recent gossip events from peers after downtime."""
     if not PEERS:
         return {"synced": 0, "peers": 0}
 
@@ -194,12 +208,7 @@ def recover_missing_invalidations(recovery_window_seconds: int = RECOVERY_WINDOW
 
 @app.route("/dump", methods=["GET"])
 def dump():
-    """Return a limited preview of cache contents and optional DB sample.
-
-    Query params:
-      - limit: integer (default 50) — max number of cache entries to return
-      - db: true/false (default false) — sample same number of keys from DB
-    """
+    """Return a bounded preview of cache contents and optional DB sample."""
     try:
         limit = int(request.args.get("limit", "50"))
     except ValueError:
@@ -211,7 +220,6 @@ def dump():
 
     db_preview = []
     if request.args.get("db", "false").lower() in ("1", "true", "yes"):
-        # sample a few keys from DB (safe: don't return full DB)
         try:
             all_keys = db.all_keys()
             import random as _rand
@@ -230,9 +238,6 @@ def dump():
     })
 
 
-# ------------------------------------------------------------------
-# Khởi động
-# ------------------------------------------------------------------
 if __name__ == "__main__":
     gossip.start()
     recovery = recover_missing_invalidations()

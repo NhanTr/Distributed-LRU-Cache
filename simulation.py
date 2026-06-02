@@ -1,16 +1,4 @@
-"""
-Bước 5: Simulation Runner
-Chạy thực nghiệm với các cấu hình khác nhau và sinh báo cáo.
-
-Cách chạy:
-  # Terminal 1 — Chạy 3 nodes
-  NODE_ID=node_a PORT=8000 python node_server.py
-  NODE_ID=node_b PORT=8001 python node_server.py
-  NODE_ID=node_c PORT=8002 python node_server.py
-
-  # Terminal 4 — Chạy simulation
-  python simulation.py
-"""
+"""Simulation runner for the distributed LRU cache experiments."""
 
 import time
 import json
@@ -19,7 +7,6 @@ import requests
 import matplotlib
 matplotlib.use("Agg")   # Non-interactive backend
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 from workload import WorkloadGenerator
 from database import FakeDatabase
 
@@ -31,10 +18,7 @@ NODE_URLS = [
 
 
 def wait_for_nodes(node_urls, max_wait_seconds=30):
-    """Chờ node sẵn sàng và chạy với những node đang online.
-
-    Trả về (active_nodes, down_nodes). Nếu không có node nào online thì raise lỗi.
-    """
+    """Wait for nodes to respond and return active/down node lists."""
     print(f"Waiting for nodes to start (discovering active nodes among {len(node_urls)})...")
 
     active_nodes = set()
@@ -68,21 +52,21 @@ def wait_for_nodes(node_urls, max_wait_seconds=30):
 
 
 def reset_all_nodes(node_urls):
-    """Reset metrics trên tất cả nodes."""
+    """Reset metrics on all nodes."""
     for url in node_urls:
         requests.post(f"{url}/reset_stats", timeout=2)
     time.sleep(0.5)
 
 
 def reset_node_metrics(node_urls):
-    """Reset metrics nhưng giữ cache data để phục vụ warm-up phase."""
+    """Reset metrics while leaving cache data in place for warm-up runs."""
     for url in node_urls:
         requests.post(f"{url}/reset_stats", json={"clear_cache": False}, timeout=2)
     time.sleep(0.5)
 
 
 def get_all_stats(node_urls):
-    """Lấy stats từ tất cả nodes."""
+    """Fetch stats from every reachable node."""
     stats = []
     for url in node_urls:
         try:
@@ -101,9 +85,7 @@ def experiment_1_baseline(
     concurrency=20,
     warmup_requests=5_000,
 ):
-    """
-    Experiment 1: Hit ratio baseline với cache size = 10% dataset (10K)
-    """
+    """Experiment 1: baseline hit ratio with a 10K cache per node."""
     print("\n" + "="*60)
     print("EXPERIMENT 1: Baseline Hit/Miss Ratio")
     print("  Cache size = 10,000 (10% of 100K dataset)")
@@ -115,7 +97,6 @@ def experiment_1_baseline(
 
     reset_all_nodes(node_urls)
 
-    # Warm-up phase: populate caches with hot keys, then reset metrics only.
     if warmup_requests > 0:
         print(f"\n[Warm-up phase: {warmup_requests:,} read-only requests...]")
         warmup = WorkloadGenerator(
@@ -129,7 +110,6 @@ def experiment_1_baseline(
         warmup.run()
         reset_node_metrics(node_urls)
 
-    # Test phase
     print(f"\n[Test phase: {num_requests:,} requests...]")
     gen = WorkloadGenerator(
         all_keys=all_keys,
@@ -141,7 +121,6 @@ def experiment_1_baseline(
     )
     report = gen.run()
 
-    # Lấy per-node stats
     node_stats = get_all_stats(node_urls)
     for ns in node_stats:
         c = ns["cache"]
@@ -153,10 +132,7 @@ def experiment_1_baseline(
 
 
 def experiment_2_cache_size_impact(all_keys):
-    """
-    Experiment 2: Tác động của cache size lên hit ratio
-    Test các mức: 1%, 5%, 10%, 20%, 30% của dataset
-    """
+    """Experiment 2: hit-ratio impact across cache sizes from 1% to 30%."""
     print("\n" + "="*60)
     print("EXPERIMENT 2: Cache Size Impact")
     print("="*60)
@@ -167,15 +143,11 @@ def experiment_2_cache_size_impact(all_keys):
     for size in cache_sizes:
         print(f"\n  Testing cache_size={size:,} ({size//1000}% of dataset)...")
 
-        # Đây là thực nghiệm local (không cần restart nodes)
-        # Ta simulate bằng cách chạy offline workload với LRU cache
         from lru_cache import LRUCache
         from workload import FastZipfGenerator
-        import random
 
         local_cache = LRUCache(capacity=size)
 
-        # Tạo fake DB
         fake_db = {f"s{i:06d}": f"https://example.com/page/{i}" for i in range(100_000)}
 
         zipf = FastZipfGenerator(100_000, s=1.0)
@@ -207,10 +179,7 @@ def experiment_2_cache_size_impact(all_keys):
 
 
 def experiment_3_gossip_consistency(all_keys, node_urls):
-    """
-    Experiment 3: Đo inconsistency window của Gossip
-    Kịch bản: Update URL tại Node A, đo thời gian đến khi Node C evict cache
-    """
+    """Experiment 3: measure gossip convergence delay after an update."""
     print("\n" + "="*60)
     print("EXPERIMENT 3: Gossip Consistency Delay")
     print("="*60)
@@ -222,22 +191,18 @@ def experiment_3_gossip_consistency(all_keys, node_urls):
     target_node = node_urls[-1]
     helper_node = node_urls[1] if len(node_urls) > 2 else None
 
-    # Chọn một key để test
-    test_key = all_keys[0]   # s000000 (URL phổ biến nhất)
+    test_key = all_keys[0]
 
-    # Bước 1: Đọc URL gốc từ Node A để đưa vào cache của A
     resp_a = requests.get(f"{source_node}/lookup/{test_key}")
     original = resp_a.json()["long_url"]
     print(f"\n  Test key: {test_key}")
     print(f"  Original URL: {original}")
 
-    # Đợi cache warm-up lan sang Node B, C (gửi request đến B và C)
     if helper_node:
         requests.get(f"{helper_node}/lookup/{test_key}")
     requests.get(f"{target_node}/lookup/{test_key}")
     time.sleep(0.2)
 
-    # Bước 2: Update tại Node A → Gossip được publish
     update_time = time.time()
     new_url = "https://NEW-URL-UPDATED.example.com/new-target"
     requests.post(f"{source_node}/update", json={
@@ -247,10 +212,8 @@ def experiment_3_gossip_consistency(all_keys, node_urls):
     })
     print(f"\n  Updated at Node A: {new_url}")
 
-    # Bước 3: Poll Node C liên tục cho đến khi nó trả về URL mới
     print("  Polling Node C for consistency...")
     stale_count = 0
-    consistent = False
     for attempt in range(50):   # max 5 giây
         time.sleep(0.1)
         resp_c = requests.get(f"{target_node}/lookup/{test_key}")
@@ -258,7 +221,6 @@ def experiment_3_gossip_consistency(all_keys, node_urls):
         if data_c["long_url"] == new_url:
             delay_ms = (time.time() - update_time) * 1000
             print(f"  ✓ Node C consistent after {delay_ms:.0f}ms ({attempt+1} polls)")
-            consistent = True
             return {"delay_ms": delay_ms, "stale_reads": stale_count}
         else:
             stale_count += 1
@@ -268,7 +230,7 @@ def experiment_3_gossip_consistency(all_keys, node_urls):
 
 
 def plot_cache_size_impact(results, output_path):
-    """Vẽ biểu đồ Hit Ratio vs Cache Size."""
+    """Plot hit ratio versus cache size."""
     sizes = [r["cache_size"] for r in results]
     ratios = [r["hit_ratio"] * 100 for r in results]
     pcts = [r["pct"] for r in results]
@@ -297,8 +259,8 @@ def plot_cache_size_impact(results, output_path):
     plt.close()
 
 
-def generate_final_report(exp1, exp2, exp3, output_path, warmup_requests=0):
-    """Tạo báo cáo JSON tổng hợp."""
+def generate_final_report(exp1, exp2, exp3, output_path, warmup_requests=0, active_nodes_count=0):
+    """Build the JSON summary for all experiments."""
     workload_summary = {
         "warmup_requests": warmup_requests,
         "total_requests": exp1[0]["total_requests"],
@@ -307,7 +269,23 @@ def generate_final_report(exp1, exp2, exp3, output_path, warmup_requests=0):
         "hit_ratio": exp1[0]["hit_ratio"],
         "throughput_rps": exp1[0]["throughput_rps"],
         "elapsed_sec": exp1[0]["elapsed_sec"],
+        "avg_hit_latency_ms": exp1[0].get("avg_hit_latency_ms", None),
+        "avg_miss_latency_ms": exp1[0].get("avg_miss_latency_ms", None),
+        "avg_request_latency_ms": None,
+        "active_nodes": active_nodes_count,
     }
+
+    try:
+        total_reads = exp1[0].get("reads", 0)
+        cache_hits = exp1[0].get("cache_hits", 0)
+        cache_misses = exp1[0].get("cache_misses", 0)
+        avg_hit = float(exp1[0].get("avg_hit_latency_ms", 0) or 0)
+        avg_miss = float(exp1[0].get("avg_miss_latency_ms", 0) or 0)
+        if total_reads > 0:
+            avg_req = (cache_hits * avg_hit + cache_misses * avg_miss) / total_reads
+            workload_summary["avg_request_latency_ms"] = round(avg_req, 2)
+    except Exception:
+        pass
 
     report = {
         "experiment_1_baseline": {
@@ -351,7 +329,7 @@ def generate_final_report(exp1, exp2, exp3, output_path, warmup_requests=0):
 
 
 def save_report(report, output_path):
-    """Ghi report ra file JSON."""
+    """Write a report dictionary to disk as JSON."""
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False)
     print(f"\n[Report] Saved to {output_path}")
@@ -365,7 +343,7 @@ def run_simulation(
     warmup_requests=5_000,
     output_path="final_report.json",
 ):
-    """Chạy toàn bộ pipeline simulation với tham số workload tùy chỉnh."""
+    """Run the full simulation pipeline for all experiments."""
     print("╔════════════════════════════════════════╗")
     print("║   Distributed LRU Cache Simulation     ║")
     print("║   URL Shortener — Gossip Protocol      ║")
@@ -396,7 +374,11 @@ def run_simulation(
     else:
         print("\n[Info] Skip EXPERIMENT 3: need at least 2 active nodes")
 
-    report = generate_final_report(exp1_real, exp2_results, exp3_real, output_path, warmup_requests=warmup_requests)
+    report = generate_final_report(
+        exp1_real, exp2_results, exp3_real, output_path,
+        warmup_requests=warmup_requests,
+        active_nodes_count=len(active_nodes),
+    )
 
     print("\n✅ Simulation complete!")
     print("   Xem: cache_size_impact.png và final_report.json")
@@ -411,7 +393,7 @@ def run_selected_scenario(
     warmup_requests=5_000,
     output_path="final_report.json",
 ):
-    """Chạy đúng một scenario thay vì toàn bộ pipeline."""
+    """Run one selected scenario instead of the full pipeline."""
     print("╔════════════════════════════════════════╗")
     print("║   Distributed LRU Cache Simulation     ║")
     print("║   Single Scenario Mode                 ║")

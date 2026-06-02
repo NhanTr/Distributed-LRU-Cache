@@ -1,11 +1,7 @@
-"""
-Bước 1: LRU Cache — HashMap + Doubly Linked List
-Độ phức tạp: Get O(1), Put O(1), Invalidate O(1)
-"""
+"""Thread-safe LRU cache with O(1) get, put, and invalidate operations."""
 
 from collections import OrderedDict
 import threading
-import time
 
 
 class LRUCache:
@@ -16,10 +12,9 @@ class LRUCache:
 
     def __init__(self, capacity: int):
         self.capacity = capacity
-        self.cache = OrderedDict()   # key -> value
+        self.cache = OrderedDict()
         self.lock = threading.Lock()
 
-        # Metrics
         self.hits = 0
         self.misses = 0
 
@@ -33,7 +28,6 @@ class LRUCache:
             if key not in self.cache:
                 self.misses += 1
                 return None
-            # Move to end = mark as recently used
             self.cache.move_to_end(key)
             self.hits += 1
             return self.cache[key]
@@ -48,7 +42,6 @@ class LRUCache:
                 self.cache.move_to_end(key)
             self.cache[key] = value
             if len(self.cache) > self.capacity:
-                # popitem(last=False) = xóa phần tử ĐẦU = LRU
                 self.cache.popitem(last=False)
 
     def invalidate(self, key: str):
@@ -78,9 +71,6 @@ class LRUCache:
         }
 
 
-# =====================================================================
-# TEST NHANH — Chạy file này để verify LRU hoạt động đúng
-# =====================================================================
 if __name__ == "__main__":
     print("=== Test LRU Cache ===\n")
 

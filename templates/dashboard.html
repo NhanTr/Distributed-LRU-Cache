@@ -33,10 +33,13 @@
 
     {% if report_summary %}
     <div class="kpi-grid">
+      {% set overall_hit = report_summary.overall_hit_ratio or 0 %}
+      {% set best_cache_hit = report_summary.best_cache_hit_ratio or 0 %}
+      {% set consistency_delay = report_summary.consistency_delay_ms if report_summary.consistency_delay_ms is not none else 0 %}
       <div class="kpi-card">
         <div class="kpi-label">Overall hit ratio</div>
-        <div class="kpi-value">{{ (report_summary.overall_hit_ratio * 100) | round(1) }}%</div>
-        <div class="meter"><span class="meter-fill" data-width="{{ (report_summary.overall_hit_ratio * 100) | round(1) }}"></span></div>
+        <div class="kpi-value">{{ (overall_hit * 100) | round(1) }}%</div>
+        <div class="meter"><span class="meter-fill" data-width="{{ (overall_hit * 100) | round(1) }}"></span></div>
       </div>
       <div class="kpi-card kpi-accent">
         <div class="kpi-label">Update URL requests</div>
@@ -45,13 +48,13 @@
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Best cache size</div>
-        <div class="kpi-value">{{ report_summary.best_cache_size }} entries</div>
-        <div class="kpi-sub">Hit ratio: {{ (report_summary.best_cache_hit_ratio * 100) | round(1) }}%</div>
+        <div class="kpi-value">{{ report_summary.best_cache_size if report_summary.best_cache_size is not none else 'N/A' }} entries</div>
+        <div class="kpi-sub">Hit ratio: {{ (best_cache_hit * 100) | round(1) }}%</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Consistency delay</div>
-        <div class="kpi-value">{{ report_summary.consistency_delay_ms | round(1) }} ms</div>
-        <div class="kpi-sub">Stale reads: {{ report_summary.stale_reads_before_consistent }}</div>
+        <div class="kpi-value">{{ consistency_delay | round(1) }} ms</div>
+        <div class="kpi-sub">Stale reads: {{ report_summary.stale_reads_before_consistent or 0 }}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Nodes observed</div>
@@ -61,10 +64,91 @@
     </div>
     {% endif %}
 
+    <div class="card section-card">
+      <div class="hint hint-title">Tương tác trực tiếp với 3 node</div>
+      <div class="hint">Mỗi ô gọi trực tiếp vào node để lấy dữ liệu từ cache/DB, cập nhật long_url hoặc xóa mapping và quan sát gossip lan truyền.</div>
+      <div class="node-grid">
+        {% for nid, info in node_previews.items() %}
+        <div class="node-card">
+          <div class="node-card-head">
+            <div>
+              <div class="report-label">{{ nid }}</div>
+              <div class="node-status {% if info.ok %}status-ok{% else %}status-bad{% endif %}">{% if info.ok %}online{% else %}offline{% endif %}</div>
+            </div>
+            {% if info.ok %}
+            <div class="node-chip">{{ info.data.cache_size }} cached</div>
+            {% endif %}
+          </div>
+
+          <form method="post" class="node-action-form">
+            <input type="hidden" name="node_id" value="{{ nid }}">
+            <div class="node-field">
+              <label for="short_url_{{ nid }}">short_url</label>
+              <input id="short_url_{{ nid }}" name="short_url" type="text" placeholder="s000001">
+            </div>
+            <div class="node-field">
+              <label for="long_url_{{ nid }}">long_url</label>
+              <input id="long_url_{{ nid }}" name="long_url" type="text" placeholder="https://example.com/new-target">
+            </div>
+            <div class="node-action-buttons">
+              <button class="node-btn action-get" type="submit" name="node_action" value="lookup">GET lấy dữ liệu</button>
+              <button class="node-btn action-put" type="submit" name="node_action" value="update">PUT sửa dữ liệu</button>
+              <button class="node-btn action-delete" type="submit" name="node_action" value="delete">DELETE xóa dữ liệu</button>
+            </div>
+          </form>
+
+          {% if info.ok %}
+          <div class="node-meta">Cache size: {{ info.data.cache_size }} · Entries: {{ info.data.cache_entries|length }}</div>
+          <div class="bar-list small node-preview-list">
+            {% for e in info.data.cache_entries %}
+            <div class="bar-row">
+              <div class="bar-meta">
+                <span>{{ e.short_url }}</span>
+              </div>
+              <div class="node-entry">{{ e.long_url }}</div>
+            </div>
+            {% endfor %}
+          </div>
+          {% else %}
+          <div class="hint node-error">Error: {{ info.error }}</div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="card section-card">
+      <div class="hint hint-title">Kết quả thao tác trực tiếp</div>
+      {% if node_action_result %}
+        <div class="node-action-result">
+          <div class="result-summary">
+            <span class="result-pill">{{ node_action_result.action|upper }}</span>
+            <span class="result-pill">{{ node_action_result.node_id }}</span>
+            <span class="result-pill">HTTP {{ node_action_result.status_code }}</span>
+          </div>
+          <div class="node-meta">short_url: {{ node_action_result.request.short_url }}</div>
+          {% if node_action_result.request.long_url %}
+          <div class="node-meta">long_url: {{ node_action_result.request.long_url }}</div>
+          {% endif %}
+          <pre>{{ node_action_result.response | tojson(indent=2) }}</pre>
+        </div>
+      {% else %}
+        <div class="hint">Bấm GET, PUT hoặc DELETE ở một ô node để xem response chi tiết ở đây.</div>
+      {% endif %}
+    </div>
+
     <div class="grid">
       <div class="card">
         <form method="post">
           <div class="row">
+            <div>
+              <label for="scenario">Trường hợp đánh giá</label>
+              <select id="scenario" name="scenario">
+                <option value="baseline" {% if scenario == 'baseline' %}selected{% endif %}>Baseline hit ratio</option>
+                <option value="cache_size" {% if scenario == 'cache_size' %}selected{% endif %}>Cache size impact</option>
+                <option value="gossip" {% if scenario == 'gossip' %}selected{% endif %}>Gossip consistency</option>
+              </select>
+            </div>
             <div>
               <label for="num_requests">Số lượng request</label>
               <input id="num_requests" name="num_requests" type="number" min="1" value="{{ num_requests }}">
@@ -77,12 +161,16 @@
               <label for="concurrency">Concurrency</label>
               <input id="concurrency" name="concurrency" type="number" min="1" value="{{ concurrency }}">
             </div>
+            <div>
+              <label for="warmup_requests">Warm-up requests</label>
+              <input id="warmup_requests" name="warmup_requests" type="number" min="0" value="{{ warmup_requests }}">
+            </div>
           </div>
           <div class="actions">
-            <button type="submit">Run simulation</button>
+            <button type="submit">Run selected case</button>
           </div>
           <p class="hint">
-            Gợi ý: tăng <b>num_requests</b> để tạo workload nặng hơn, tăng <b>write_ratio</b> để test gossip nhiều hơn.
+            Chọn đúng case cần đo. Warm-up giúp giảm cold-start miss cho baseline.
           </p>
         </form>
       </div>
@@ -99,6 +187,7 @@
 
     {% if report_summary %}
     <div class="grid grid-bottom">
+      {% if report_summary.show_exp2 %}
       <div class="card">
         <div class="hint hint-title">Cache size impact</div>
         <div class="bar-list">
@@ -113,7 +202,9 @@
           {% endfor %}
         </div>
       </div>
+      {% endif %}
 
+      {% if report_summary.show_exp1 %}
       <div class="card">
         <div class="hint hint-title">Per-node hit ratio</div>
         <div class="bar-list">
@@ -131,34 +222,10 @@
           {% endfor %}
         </div>
       </div>
+      {% endif %}
     </div>
 
-    <div class="grid grid-bottom">
-      <div class="card">
-        <div class="hint hint-title">Node cache previews</div>
-        {% for nid, info in node_previews.items() %}
-        <div class="node-panel">
-          <div class="report-label">{{ nid }} — {% if info.ok %}online{% else %}offline{% endif %}</div>
-          {% if info.ok %}
-            <div class="node-meta">Cache size: {{ info.data.cache_size }} · Entries: {{ info.data.cache_entries|length }}</div>
-            <div class="bar-list small">
-              {% for e in info.data.cache_entries %}
-              <div class="bar-row">
-                <div class="bar-meta">
-                  <span>{{ e.short_url }}</span>
-                </div>
-                <div class="node-entry">{{ e.long_url }}</div>
-              </div>
-              {% endfor %}
-            </div>
-          {% else %}
-            <div class="hint">Error: {{ info.error }}</div>
-          {% endif %}
-        </div>
-        {% endfor %}
-      </div>
-    </div>
-
+    {% if report_summary.show_exp1 %}
     <div class="card update-card">
       <div class="hint hint-title">Read vs Update URL requests</div>
       <div class="split-meter-labels">
@@ -172,25 +239,26 @@
         <span class="split-write" data-width="{{ (100 - read_percent) | round(1) }}"></span>
       </div>
     </div>
+    {% endif %}
 
     <div class="card report-json-card">
-      <div class="hint hint-title">Experiment summary</div>
+      <div class="hint hint-title">Scenario summary</div>
       <div class="report-summary-grid">
         <div>
-          <div class="report-label">Experiment 1</div>
-          <div class="report-value">Overall hit ratio {{ (report_summary.overall_hit_ratio * 100) | round(1) }}%</div>
+          <div class="report-label">Selected case</div>
+          <div class="report-value">{{ report_summary.selected_scenario }}</div>
         </div>
         <div>
-          <div class="report-label">Experiment 2 best</div>
-          <div class="report-value">{{ report_summary.best_cache_size }} entries</div>
+          <div class="report-label">Warm-up</div>
+          <div class="report-value">{{ report_summary.warmup_requests or 0 }} requests</div>
         </div>
         <div>
-          <div class="report-label">Experiment 3</div>
-          <div class="report-value">{{ report_summary.consistency_delay_ms | round(1) }} ms delay</div>
+          <div class="report-label">Available nodes</div>
+          <div class="report-value">{{ report_summary.total_nodes or 0 }}</div>
         </div>
         <div>
-          <div class="report-label">Worst cache size</div>
-          <div class="report-value">{{ report_summary.worst_cache_size }} entries</div>
+          <div class="report-label">Report file</div>
+          <div class="report-value">final_report.json</div>
         </div>
       </div>
     </div>

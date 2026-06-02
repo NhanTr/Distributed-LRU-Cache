@@ -1,18 +1,10 @@
-"""
-Bước 2: Gossip Protocol — Invalidation lan truyền giữa các Node
-Cơ chế:
-  1. Khi Node A cập nhật URL, nó enqueue(InvalidationEvent)
-  2. Background thread định kỳ chọn 1-2 peer ngẫu nhiên
-  3. Gửi batch events đến peer qua HTTP POST /gossip
-  4. Peer nhận, gọi cache.invalidate(key) cho từng key
-"""
+"""Gossip-based cache invalidation between nodes."""
 
 import threading
 import time
 import random
 import requests
 import queue
-import json
 from dataclasses import dataclass, asdict
 from typing import List
 
@@ -27,23 +19,16 @@ class InvalidationEvent:
 
 
 class GossipManager:
-    """
-    Quản lý Gossip Protocol cho một Node.
-
-    Cấu trúc:
-      - event_queue: buffer chứa các InvalidationEvent chưa được gửi
-      - seen_events: set các (key, version) đã xử lý → tránh vòng lặp vô tận
-      - background thread: chạy _gossip_loop() định kỳ
-    """
+    """Manage gossip invalidation state for a single node."""
 
     def __init__(
         self,
         node_id: str,
-        peers: List[str],          # Danh sách URL của các node khác, vd ["http://localhost:8001"]
-        cache,                     # LRUCache instance
-        gossip_interval: float = 0.5,   # Giây — gửi gossip mỗi 500ms
-        fanout: int = 1,           # Số peer chọn ngẫu nhiên mỗi lần gossip
-        batch_size: int = 50,      # Số events tối đa mỗi batch
+        peers: List[str],
+        cache,
+        gossip_interval: float = 0.5,
+        fanout: int = 1,
+        batch_size: int = 50,
     ):
         self.node_id = node_id
         self.peers = peers
@@ -53,14 +38,13 @@ class GossipManager:
         self.batch_size = batch_size
 
         self.event_queue: queue.Queue = queue.Queue()
-        self.seen_events = set()   # (key, version) đã xử lý
+        self.seen_events = set()
         self.event_log: List[InvalidationEvent] = []
         self._lock = threading.Lock()
 
-        # Metrics
         self.events_sent = 0
         self.events_received = 0
-        self.propagation_delays: List[float] = []   # ms
+        self.propagation_delays: List[float] = []
 
         self._running = False
         self._thread = None
@@ -84,10 +68,7 @@ class GossipManager:
         self._running = False
 
     def publish_invalidation(self, key: str, version: int):
-        """
-        Gọi khi Node này vừa UPDATE một URL.
-        Enqueue event để gossip sang các peer.
-        """
+        """Queue an invalidation event and evict the local cache entry."""
         event = InvalidationEvent(
             key=key,
             timestamp=time.time(),
@@ -96,14 +77,10 @@ class GossipManager:
         )
         self._record_event(event)
         self.event_queue.put(event)
-        # Tự invalidate cache của mình ngay lập tức
         self.cache.invalidate(key)
 
     def receive_gossip(self, events: List[dict]) -> dict:
-        """
-        Được gọi bởi HTTP endpoint /gossip khi nhận message từ peer.
-        Xử lý từng event: invalidate cache nếu chưa thấy event này.
-        """
+        """Apply received invalidations and forward new ones when needed."""
         applied = 0
         skipped = 0
 
@@ -119,11 +96,9 @@ class GossipManager:
 
             self._record_event(event)
 
-            # Đo propagation delay
             delay_ms = (time.time() - event.timestamp) * 1000
             self.propagation_delays.append(delay_ms)
 
-            # Invalidate local cache
             was_present = self.cache.invalidate(event.key)
             self.events_received += 1
             applied += 1
@@ -132,47 +107,36 @@ class GossipManager:
                 print(f"[{self.node_id}] Evicted stale cache: {event.key} "
                       f"(delay={delay_ms:.1f}ms, origin={event.origin})")
 
-            # Re-queue để tiếp tục lan truyền sang peer khác (gossip forward)
-            # Chỉ forward nếu delay còn nhỏ (event còn "nóng")
-            if delay_ms < 5000:   # 5 giây TTL
+            if delay_ms < 5000:
                 self.event_queue.put(event)
 
         return {"applied": applied, "skipped": skipped}
 
     def get_events_since(self, since_timestamp: float, limit: int = 1000) -> List[dict]:
-        """Trả về các invalidation events gần đây để node mới/restart đồng bộ lại.
-
-        Mục tiêu: recovery sync sau downtime, tránh bỏ lỡ invalidation đã xảy ra.
-        """
+        """Return recent invalidation events for recovery sync."""
         with self._lock:
             events = [asdict(e) for e in self.event_log if e.timestamp >= since_timestamp]
         return events[:limit]
 
-    # ------------------------------------------------------------------
-    # Internal
-    # ------------------------------------------------------------------
-
     def _record_event(self, event: InvalidationEvent):
-        """Lưu event vào log cục bộ để phục vụ recovery sync."""
+        """Store an event in the local log for recovery sync."""
         with self._lock:
             event_id = (event.key, event.version)
             if event_id in self.seen_events:
                 return
             self.seen_events.add(event_id)
             self.event_log.append(event)
-            # Giữ log gọn nhẹ để recovery không phình vô hạn
             if len(self.event_log) > 5000:
                 self.event_log = self.event_log[-5000:]
 
     def _gossip_loop(self):
-        """Background thread: định kỳ chọn peer và gửi batch events."""
+        """Background loop that sends queued invalidations to peers."""
         while self._running:
             time.sleep(self.gossip_interval)
 
             if not self.peers or self.event_queue.empty():
                 continue
 
-            # Lấy batch events từ queue
             batch = []
             while not self.event_queue.empty() and len(batch) < self.batch_size:
                 try:
@@ -183,25 +147,23 @@ class GossipManager:
             if not batch:
                 continue
 
-            # Chọn ngẫu nhiên fanout peers
             targets = random.sample(self.peers, min(self.fanout, len(self.peers)))
 
             for peer_url in targets:
                 self._send_to_peer(peer_url, batch)
 
     def _send_to_peer(self, peer_url: str, events: List[InvalidationEvent]):
-        """Gửi batch invalidation events đến một peer qua HTTP."""
+        """Send a batch of invalidations to one peer."""
         payload = [asdict(e) for e in events]
         try:
             resp = requests.post(
                 f"{peer_url}/gossip",
                 json=payload,
-                timeout=1.0   # 1 giây timeout — gossip không được block lâu
+                timeout=1.0
             )
             if resp.status_code == 200:
                 self.events_sent += len(events)
         except requests.exceptions.RequestException as e:
-            # Peer down — bỏ qua, gossip sẽ tự phục hồi khi peer online lại
             print(f"[{self.node_id}] Cannot reach {peer_url}: {e}")
 
     def avg_propagation_delay_ms(self) -> float:
